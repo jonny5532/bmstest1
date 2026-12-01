@@ -8,6 +8,10 @@
 #include <string.h>
 
 #include "sys/logging/logging.h"
+#include "sys/time/time.h"
+
+// logging_printf starts each line with "<millis64>ms "
+millis64_t stored_millis64 = 0;
 
 // The flush must reach USB only through stdio (which holds its USB mutex),
 // never through tinyusb directly - see tests/include/tusb.h
@@ -58,15 +62,17 @@ static int setup(void **state) {
     return 0;
 }
 
-// Log a recognisable line of exactly 'len' bytes (including the newline)
+// Log a recognisable line that comes out as exactly 'len' bytes, including
+// the timestamp logging_printf puts in front and the newline
 static void log_line(char *expected, size_t *expected_len, int n, size_t len) {
     char line[200];
-    assert_true(len >= 8 && len < sizeof(line));
-    int head = snprintf(line, sizeof(line), "L%05d ", n);
+    assert_true(len >= 16 && len < sizeof(line));
+    int stamp = snprintf(line, sizeof(line), "%llums ", (unsigned long long)stored_millis64);
+    int head = stamp + snprintf(&line[stamp], sizeof(line) - (size_t)stamp, "L%05d ", n);
     memset(&line[head], 'a' + (n % 26), len - (size_t)head - 1);
     line[len - 1] = '\n';
     line[len] = '\0';
-    debug_printf("%s", line);
+    debug_printf("%s", &line[stamp]);
     memcpy(&expected[*expected_len], line, len);
     *expected_len += len;
 }
