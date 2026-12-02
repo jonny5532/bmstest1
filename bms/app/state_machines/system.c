@@ -92,8 +92,17 @@ static bool fault_reset(bms_model_t *model) {
             error_printf("Fault reset refused: %s can only be cleared by a restart\n", EVENT_TYPE_NAMES[i]);
             refused = true;
         } else if(!bms_event_condition_gone(i, FAULT_RESET_CONDITION_MAX_AGE_MS)) {
-            error_printf("Fault reset refused: %s is still present (Data 0x%016llX)\n",
-                EVENT_TYPE_NAMES[i], (unsigned long long)bms_event_slots[i].data64);
+            // Some checks only run with each cell read (every ~41s in BMB
+            // slow mode), so say when the event was last seen
+            const bms_event_slot_t *slot = &bms_event_slots[i];
+            if(slot->ok_at == 0) {
+                error_printf("Fault reset refused: %s not found gone since it was last seen, %lus ago (Data 0x%016llX)\n",
+                    EVENT_TYPE_NAMES[i], (unsigned long)((millis() - slot->timestamp) / 1000),
+                    (unsigned long long)slot->data64);
+            } else {
+                error_printf("Fault reset refused: %s last found gone %lus ago, too long to trust\n",
+                    EVENT_TYPE_NAMES[i], (unsigned long)((millis() - slot->ok_at) / 1000));
+            }
             refused = true;
         }
     }
