@@ -27,9 +27,15 @@
 #define CELL_VOLTAGE_DELTA_THRESHOLD_DOWN_mV 50
 #define CELL_VOLTAGE_DELTA_CURRENT_LIMIT_dA 10
 
-// TODO - this is the NMC value, which is above CELL_VOLTAGE_HARD_MAX_mV, so LFP
-// packs never balance unless the user setting overrides it.
-#define DEFAULT_MINIMUM_BALANCING_VOLTAGE_mV 3770
+// Balance only at the top of charge. An LFP cell at rest sits at 3.28-3.33V
+// over most of its range, where its voltage says little about its charge, so
+// balancing there would chase noise; above ~3.34V (the top knee) voltage
+// tracks charge again. Below the working max (3350), so a full pack with one
+// cell lagging a little still qualifies, and below the soft max (3400), above
+// which balancing is refused. Also the slow-mode threshold: an idle pack
+// mid-range reads its BMBs slowly, one near full keeps the fast rate. (Was the
+// NMC 3770, above the hard max, so LFP packs never balanced.)
+#define DEFAULT_MINIMUM_BALANCING_VOLTAGE_mV 3340
 
 // TEMPERATURE
 

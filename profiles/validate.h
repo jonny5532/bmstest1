@@ -74,6 +74,11 @@
 #if !(DEFAULT_CELL_VOLTAGE_SOFT_MAX_mV <= CELL_VOLTAGE_HARD_MAX_mV)
 #error "DEFAULT_CELL_VOLTAGE_SOFT_MAX_mV is above CELL_VOLTAGE_HARD_MAX_mV"
 #endif
+// Balancing needs every cell at or above the minimum balancing voltage and none
+// above the soft max: a minimum at or above the soft max means it never balances
+#if !(DEFAULT_MINIMUM_BALANCING_VOLTAGE_mV < DEFAULT_CELL_VOLTAGE_SOFT_MAX_mV)
+#error "DEFAULT_MINIMUM_BALANCING_VOLTAGE_mV must be below DEFAULT_CELL_VOLTAGE_SOFT_MAX_mV, or the pack never balances"
+#endif
 
 // Temperature limits likewise, with the charge and discharge cut-offs inside
 // the hard limits
