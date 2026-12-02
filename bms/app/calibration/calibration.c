@@ -35,6 +35,17 @@ static calibration_data_t *calibration_data(bms_model_t *model) {
     return (calibration_data_t *)&model->persistent_slow;
 }
 
+// Zero the current sensor from the samples taken since the window started.
+// Fails with no samples (the sensor stopped answering) rather than taking 0.
+static bool calibrate_current_from_window(bms_model_t *model) {
+    if (ina228_dev.null_counter == 0) {
+        error_printf("Current calibration failed: no current samples in the window\n");
+        return false;
+    }
+    int32_t offset = (int32_t)div_round_closest(ina228_dev.null_accumulator, ina228_dev.null_counter);
+    return calibrate_current_offset(model, offset);
+}
+
 static void start_sequence(bms_model_t *model, calibration_state_t first_state) {
     calibration_before.data = *calibration_data(model);
     calibration_before.isolation_zero_counts = model->isolation_zero_counts;
@@ -129,8 +140,7 @@ void calibration_sm_tick(bms_model_t *model) {
                 if(!calibrate_pos_contactor(model, ads1115_get_calibration(3), n)) ok = false;
 #endif
                 
-                int32_t offset = (int32_t)div_round_closest(ina228_dev.null_accumulator, ina228_dev.null_counter);
-                if(!calibrate_current_offset(model, offset)) ok = false;
+                if(!calibrate_current_from_window(model)) ok = false;
 
                 finish_sequence(model, ok);
             }
@@ -163,8 +173,7 @@ void calibration_sm_tick(bms_model_t *model) {
                 bool ok = true;
                 if(!calibrate_battery_voltage(model, ads1115_get_calibration(0), n)) ok = false;
                 
-                int32_t offset = (int32_t)div_round_closest(ina228_dev.null_accumulator, ina228_dev.null_counter);
-                if(!calibrate_current_offset(model, offset)) ok = false;
+                if(!calibrate_current_from_window(model)) ok = false;
 
                 if (ok) {
                     model->contactor_req = CONTACTORS_REQUEST_CALIBRATE_ONLY_NEG;
@@ -226,8 +235,7 @@ void calibration_sm_tick(bms_model_t *model) {
                 bool ok = false;
                 if (model->contactor_sm.state == CONTACTORS_STATE_OPEN) {
                     if (calibrate_battery_voltage(model, ads1115_get_calibration(0), n)) {
-                        int32_t offset = (int32_t)div_round_closest(ina228_dev.null_accumulator, ina228_dev.null_counter);
-                        if (calibrate_current_offset(model, offset)) {
+                        if (calibrate_current_from_window(model)) {
                             ok = true;
                         }
                     }

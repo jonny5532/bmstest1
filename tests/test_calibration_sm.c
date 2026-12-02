@@ -95,6 +95,7 @@ static int setup(void **state) {
     nvm_saves = 0;
     adc_finished = false;
     memset(adc_calibration, 0, sizeof(adc_calibration));
+    memset(&ina228_dev, 0, sizeof(ina228_dev));
     stored_millis64 = 1000;
     return 0;
 }
@@ -384,6 +385,36 @@ static void test_isolation_absent_adc_keeps_zero(void **state) {
     assert_int_equal(nvm_saves, 0);
 }
 
+// With the shunt unplugged the rev 1.1 board's current sensor (INA237/INA238)
+// read 592 counts (148 mA) instead of 0: the current-zero limit refuses it
+static void run_long_with_current_offset(int32_t accumulator, int32_t counter) {
+    start_long();
+    finish_adc(VOLTAGE_CALIBRATION_SAMPLES);
+    ina228_dev.null_accumulator = accumulator;
+    ina228_dev.null_counter = counter;
+    calibration_sm_tick(&m);
+    assert_int_equal(m.calibration_sm.state, CALIBRATION_STATE_IDLE);
+}
+
+static void test_long_rejects_an_unplugged_shunt(void **state) {
+    (void)state;
+    run_long_with_current_offset(5920, 10);
+    assert_calibration_unchanged();
+}
+
+static void test_long_takes_a_small_offset(void **state) {
+    (void)state;
+    run_long_with_current_offset(-160, 10);  // -16 counts, one INA237 step
+    assert_int_equal(m.current_offset, -16);
+    assert_int_equal(nvm_saves, 1);
+}
+
+static void test_long_without_current_samples_fails(void **state) {
+    (void)state;
+    run_long_with_current_offset(0, 0);
+    assert_calibration_unchanged();
+}
+
 int main(void) {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test_setup(test_long_success_saves_all, setup),
@@ -397,6 +428,9 @@ int main(void) {
         cmocka_unit_test_setup(test_long_pos_failure_restores_link, setup),
 #endif
         cmocka_unit_test_setup(test_other_settings_survive_failure, setup),
+        cmocka_unit_test_setup(test_long_rejects_an_unplugged_shunt, setup),
+        cmocka_unit_test_setup(test_long_takes_a_small_offset, setup),
+        cmocka_unit_test_setup(test_long_without_current_samples_fails, setup),
         cmocka_unit_test_setup(test_isolation_zero_saved, setup),
         cmocka_unit_test_setup(test_isolation_needs_open_contactors, setup),
         cmocka_unit_test_setup(test_isolation_absent_adc_keeps_zero, setup),

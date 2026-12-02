@@ -156,6 +156,27 @@ static void test_pos_mul_out_of_range_leaves_model_unchanged(void **state) {
     assert_float_near(cal_model.pos_contactor_offset_mV, PRIOR_OFFSET_MV);
 }
 
+// A rev 1.1 board's pos contactor read -5.78 V closed at 353 V (its two
+// dividers differ by ~1.6 %); that is an offset to calibrate out, not a fault
+static void test_pos_accepts_a_divider_mismatch_offset(void **state) {
+    (void)state;
+    cal_model.battery_voltage_mul = 0.016075f;
+    cal_model.link_voltage_mul = 0.015946f;
+    int32_t raw = (int32_t)(-361 * N_SAMPLES);  // -5.78 V at ~0.016 V/count
+
+    assert_true(calibrate_pos_contactor(&cal_model, raw, N_SAMPLES));
+    assert_true(fabsf(cal_model.pos_contactor_offset_mV - 5778.0f) < 20.0f);
+}
+
+static void test_pos_rejects_more_than_10V(void **state) {
+    (void)state;
+    cal_model.battery_voltage_mul = 0.016f;
+    cal_model.link_voltage_mul = 0.016f;
+
+    assert_false(calibrate_pos_contactor(&cal_model, (int32_t)(-700 * N_SAMPLES), N_SAMPLES));  // -11.2 V
+    assert_float_near(cal_model.pos_contactor_offset_mV, PRIOR_OFFSET_MV);
+}
+
 #endif
 
 int main(void) {
@@ -169,6 +190,8 @@ int main(void) {
         cmocka_unit_test_setup(test_pos_uses_default_for_uncalibrated_link_mul, setup),
         cmocka_unit_test_setup(test_pos_offset_out_of_range_leaves_model_unchanged, setup),
         cmocka_unit_test_setup(test_pos_mul_out_of_range_leaves_model_unchanged, setup),
+        cmocka_unit_test_setup(test_pos_accepts_a_divider_mismatch_offset, setup),
+        cmocka_unit_test_setup(test_pos_rejects_more_than_10V, setup),
 #endif
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

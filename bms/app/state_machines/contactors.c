@@ -953,6 +953,15 @@ void contactor_sm_tick(bms_model_t *model) {
                 if(current_quiet && bus_dead) {
                     state_transition((sm_t*)contactor_sm, CONTACTORS_STATE_CALIBRATING_ONLY_NEG);
                 } else {
+                    // With nothing connected the output floats, and the sense
+                    // dividers pull it to about half the pack: this check then
+                    // fails, and the short calibration needs a load (the
+                    // inverter, switched off) on the output
+                    error_printf("Neg-only calibration aborted: output %.1f V (max %d V, %s), current %ld mA (max 200)\n",
+                                 model->high_voltages.output, CONTACTORS_CALIBRATION_DEAD_BUS_MAX_MV / 1000,
+                                 millis_recent_enough(model->high_voltages.output_millis, OUTPUT_VOLTAGE_STALE_THRESHOLD_MS)
+                                     ? "fresh" : "stale",
+                                 (long)model->current_mA);
                     state_transition((sm_t*)contactor_sm, CONTACTORS_STATE_OPEN);
                 }
             }
