@@ -286,7 +286,7 @@ void bms_tick() {
 
     // Phase 0: Preamble
 
-    watchdog_update();
+    feed_watchdog();
     internal_adc_check();
 
     if(timestep() & 32) {
