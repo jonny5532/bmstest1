@@ -538,6 +538,23 @@ static void test_fault_reset_without_fatal_events(void **state) {
     assert_int_equal(m.system_sm.state, SYSTEM_STATE_INACTIVE);
 }
 
+// In BMB slow mode the cells are read every ~41s: a reading that old is
+// fresh enough there, as for the safety checks
+static void test_fault_reset_in_bmb_slow_mode(void **state) {
+    (void) state;
+    bms_model_t m;
+    const bms_event_type_t types[] = {ERR_VOLTAGE_MISMATCH};
+    enter_fault(&m, types, 1);
+    clear_bms_event(ERR_VOLTAGE_MISMATCH);
+
+    m.cell_voltage_slow_mode = true;
+    setup_fresh_timestamps(&m);
+    m.cell_voltage_millis = stored_millis - 30000;
+    m.system_req = SYSTEM_REQUEST_FAULT_RESET;
+    system_sm_tick(&m);
+    assert_int_equal(m.system_sm.state, SYSTEM_STATE_INACTIVE);
+}
+
 static void test_fault_reset_outside_fault_does_nothing(void **state) {
     (void) state;
     bms_model_t m = {0};
@@ -597,6 +614,7 @@ int main(void) {
         cmocka_unit_test_setup(test_fault_reset_refused_with_stale_readings, setup),
         cmocka_unit_test_setup(test_fault_reset_refused_during_calibration, setup),
         cmocka_unit_test_setup(test_fault_reset_without_fatal_events, setup),
+        cmocka_unit_test_setup(test_fault_reset_in_bmb_slow_mode, setup),
         cmocka_unit_test_setup(test_fault_reset_outside_fault_does_nothing, setup),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

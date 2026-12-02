@@ -8,6 +8,11 @@
 #include "app/model.h"
 
 
+// As the safety checks have it: in BMB slow mode the cells are read only
+// every BMB3Y_SLOW_MODE_PERIOD_MS. Slow mode is never on while initializing.
+#define CELL_VOLTAGE_STALE_MS(model) ((model)->cell_voltage_slow_mode ? \
+    CELL_VOLTAGE_STALE_THRESHOLD_SLOW_MS : CELL_VOLTAGE_STALE_THRESHOLD_MS)
+
 bool successfully_initialized(const bms_model_t *model) {
     // check we're getting readings from everything we need
 
@@ -37,7 +42,7 @@ bool successfully_initialized(const bms_model_t *model) {
         return false;
     }
 
-    if(!millis_recent_enough(model->cell_voltage_millis, CELL_VOLTAGE_STALE_THRESHOLD_MS)) {
+    if(!millis_recent_enough(model->cell_voltage_millis, CELL_VOLTAGE_STALE_MS(model))) {
         return false;
     }
 
@@ -79,7 +84,7 @@ static bool fault_reset(bms_model_t *model) {
             millis_recent_enough(model->high_voltages.neg_contactor_millis, CONTACTOR_VOLTAGE_STALE_THRESHOLD_MS),
             millis_recent_enough(model->high_voltages.pos_contactor_millis, CONTACTOR_VOLTAGE_STALE_THRESHOLD_MS),
             millis_recent_enough(model->current_millis, CURRENT_STALE_FAULT_THRESHOLD_MS),
-            millis_recent_enough(model->cell_voltage_millis, CELL_VOLTAGE_STALE_THRESHOLD_MS),
+            millis_recent_enough(model->cell_voltage_millis, CELL_VOLTAGE_STALE_MS(model)),
             millis_recent_enough(model->temperature_millis, TEMPERATURE_STALE_THRESHOLD_MS(model)));
         return false;
     }
