@@ -204,6 +204,9 @@ void bms_print_status() {
         );
     }
 
+    if (!hv_calibrated(&model)) {
+        debug_printf("HV: not calibrated, default multipliers (run the long offline calibration once)\n");
+    }
     debug_printf("Batt: %6.3fV (%3.3f) | Out: %6.3fV (%3.3f) | NegCtr: %6.3fV (%3.3f) | PosCtr: %6.3fV (%3.3f)\n",
         model.high_voltages.battery,
         model.high_voltages.battery_deviation,

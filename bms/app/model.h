@@ -427,6 +427,20 @@ static inline bool isolation_zeroed(const bms_model_t *model) {
     return model->isolation_zero_counts > 0.0f;
 }
 
+// Whether every HV voltage channel this board measures has a saved calibration.
+// The long offline calibration (system request 3) sets them all; until then the
+// readings use the ADS1115 default multiplier. Saved, so it holds across restarts.
+static inline bool hv_calibrated(const bms_model_t *model) {
+    bool ok = model->battery_voltage_mul > 0.001f
+        && model->output_voltage_mul > 0.001f
+        && model->neg_contactor_mul > 0.001f
+        && model->pos_contactor_mul > 0.001f;
+#if IS_BMS_BOARD(REV1)
+    ok = ok && model->link_voltage_mul > 0.001f;
+#endif
+    return ok;
+}
+
 // The isolation zero in use: the calibrated one, else the board default
 static inline float get_isolation_zero_counts(const bms_model_t *model) {
     return isolation_zeroed(model) ? model->isolation_zero_counts : ISOLATION_ZERO_DEFAULT_COUNTS;
