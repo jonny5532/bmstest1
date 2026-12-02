@@ -48,6 +48,66 @@ bool successfully_initialized(const bms_model_t *model) {
     return true;
 }
 
+// How recently an event's check must have found its condition gone, for a
+// fault reset. The slowest checks follow the cell reads, which in BMB slow
+// mode come every BMB3Y_SLOW_MODE_PERIOD_MS; a check that stops altogether is
+// caught by its readings' STALE event.
+#define FAULT_RESET_CONDITION_MAX_AGE_MS CELL_VOLTAGE_STALE_THRESHOLD_SLOW_MS
+
+// A person's request to leave FAULT without a restart. Clears the FATAL
+// events only if every one of them can be cleared: its check has found its
+// condition gone since it was last raised, and it isn't one that needs a
+// restart (bms_event_needs_restart()). Otherwise clears nothing and says why.
+// Returns whether the system may go to INACTIVE. Never closes anything.
+static bool fault_reset(bms_model_t *model) {
+    if(model->supervisor_millis != 0 && model->supervisor.state == SUP_STATE_LATCHED) {
+        error_printf("Fault reset refused: the supervisor has latched (reasons 0x%04X) and stays so until the BMS restarts\n",
+            model->supervisor.latch_reasons);
+        return false;
+    }
+
+    if(model->calibration_sm.state != CALIBRATION_STATE_IDLE) {
+        error_printf("Fault reset refused: a calibration is still running (state %d)\n",
+            model->calibration_sm.state);
+        return false;
+    }
+
+    if(!successfully_initialized(model)) {
+        error_printf("Fault reset refused: not every reading is fresh (battery=%d output=%d neg=%d pos=%d current=%d cell=%d temp=%d)\n",
+            millis_recent_enough(model->high_voltages.battery_millis, BATTERY_VOLTAGE_STALE_THRESHOLD_MS),
+            millis_recent_enough(model->high_voltages.output_millis, OUTPUT_VOLTAGE_STALE_THRESHOLD_MS),
+            millis_recent_enough(model->high_voltages.neg_contactor_millis, CONTACTOR_VOLTAGE_STALE_THRESHOLD_MS),
+            millis_recent_enough(model->high_voltages.pos_contactor_millis, CONTACTOR_VOLTAGE_STALE_THRESHOLD_MS),
+            millis_recent_enough(model->current_millis, CURRENT_STALE_FAULT_THRESHOLD_MS),
+            millis_recent_enough(model->cell_voltage_millis, CELL_VOLTAGE_STALE_THRESHOLD_MS),
+            millis_recent_enough(model->temperature_millis, TEMPERATURE_STALE_THRESHOLD_MS(model)));
+        return false;
+    }
+
+    bool refused = false;
+    for(int i = 0; i < ERR_HIGHEST; i++) {
+        if(bms_event_slots[i].level != LEVEL_FATAL) continue;
+
+        if(bms_event_needs_restart(i)) {
+            error_printf("Fault reset refused: %s can only be cleared by a restart\n", EVENT_TYPE_NAMES[i]);
+            refused = true;
+        } else if(!bms_event_condition_gone(i, FAULT_RESET_CONDITION_MAX_AGE_MS)) {
+            error_printf("Fault reset refused: %s is still present (Data 0x%016llX)\n",
+                EVENT_TYPE_NAMES[i], (unsigned long long)bms_event_slots[i].data64);
+            refused = true;
+        }
+    }
+    if(refused) return false;
+
+    for(int i = 0; i < ERR_HIGHEST; i++) {
+        if(bms_event_slots[i].level == LEVEL_FATAL) {
+            clear_fatal_bms_event(i);
+        }
+    }
+    info_printf("Fault reset: inactive, contactors open\n");
+    return true;
+}
+
 
 void system_sm_tick(bms_model_t *model) {
     system_sm_t *system_sm = &(model->system_sm);
@@ -68,6 +128,12 @@ void system_sm_tick(bms_model_t *model) {
             }
             state_transition((sm_t*)system_sm, SYSTEM_STATE_FAULT);
         }
+    }
+
+    if(model->system_req == SYSTEM_REQUEST_FAULT_RESET && system_sm->state != SYSTEM_STATE_FAULT) {
+        // Nothing to reset; don't leave it pending
+        model->system_req = SYSTEM_REQUEST_NULL;
+        info_printf("Fault reset: not in fault\n");
     }
 
     switch(system_sm->state) {
@@ -147,6 +213,17 @@ void system_sm_tick(bms_model_t *model) {
             break;
         case SYSTEM_STATE_FAULT:
             model->contactor_req = CONTACTORS_REQUEST_FORCE_OPEN;
+
+            if(model->system_req == SYSTEM_REQUEST_FAULT_RESET) {
+                model->system_req = SYSTEM_REQUEST_NULL;
+                if(fault_reset(model)) {
+                    // Drop a calibration requested while in FAULT, so
+                    // nothing closes until asked anew
+                    model->calibration_req = CALIBRATION_REQUEST_NULL;
+                    model->contactor_req = CONTACTORS_REQUEST_OPEN;
+                    state_transition((sm_t*)system_sm, SYSTEM_STATE_INACTIVE);
+                }
+            }
             break;
     }
 }

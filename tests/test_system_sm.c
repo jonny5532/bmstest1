@@ -336,6 +336,223 @@ static void test_calibration_timeout_causes_fault(void **state) {
 }
 
 // ============================================================================
+// Fault Reset Tests
+// ============================================================================
+
+// Raise a CRITICAL event and let it escalate to FATAL
+static void make_fatal(bms_event_type_t type) {
+    events_tick();
+    raise_bms_event(type, 0x42);
+    for(int i = 0; i < 1000 && get_event_level(type) != LEVEL_FATAL; i++) {
+        advance_time(100);
+        events_tick();
+    }
+    assert_int_equal(get_event_level(type), LEVEL_FATAL);
+}
+
+// A system in FAULT because of the given events, with fresh readings
+static void enter_fault(bms_model_t *m, const bms_event_type_t *types, int n) {
+    reset_model_for_test(m);
+    m->system_sm.state = SYSTEM_STATE_OPERATING;
+    m->system_sm.last_transition_time = stored_millis64;
+    m->operating = true;
+    for(int i = 0; i < n; i++) make_fatal(types[i]);
+    setup_fresh_timestamps(m);
+    system_sm_tick(m);
+    assert_int_equal(m->system_sm.state, SYSTEM_STATE_FAULT);
+    assert_false(m->operating);
+}
+
+static void request_fault_reset(bms_model_t *m) {
+    setup_fresh_timestamps(m);
+    m->system_req = SYSTEM_REQUEST_FAULT_RESET;
+    system_sm_tick(m);
+    // Always consumed
+    assert_int_equal(m->system_req, SYSTEM_REQUEST_NULL);
+}
+
+static void test_fault_reset_clears_gone_conditions(void **state) {
+    (void) state;
+    bms_model_t m;
+    const bms_event_type_t types[] = {ERR_BATTERY_VOLTAGE_VERY_LOW, ERR_VOLTAGE_MISMATCH};
+    enter_fault(&m, types, 2);
+
+    // Their checks find them gone
+    advance_time(1000);
+    clear_bms_event(ERR_BATTERY_VOLTAGE_VERY_LOW);
+    clear_bms_event(ERR_VOLTAGE_MISMATCH);
+    m.calibration_req = CALIBRATION_REQUEST_START_OFFLINE_LONG;
+
+    request_fault_reset(&m);
+    assert_int_equal(m.system_sm.state, SYSTEM_STATE_INACTIVE);
+    assert_int_equal(get_event_level(ERR_BATTERY_VOLTAGE_VERY_LOW), LEVEL_NONE);
+    assert_int_equal(get_event_level(ERR_VOLTAGE_MISMATCH), LEVEL_NONE);
+    assert_int_equal(get_highest_event_level(), LEVEL_NONE);
+    assert_int_equal(m.contactor_req, CONTACTORS_REQUEST_OPEN);
+    // A calibration asked for in FAULT doesn't start on its own
+    assert_int_equal(m.calibration_req, CALIBRATION_REQUEST_NULL);
+    assert_false(m.operating);
+
+    // It stays inactive: nothing closes until someone asks
+    for(int i = 0; i < 10; i++) {
+        advance_time(100);
+        setup_fresh_timestamps(&m);
+        system_sm_tick(&m);
+    }
+    assert_int_equal(m.system_sm.state, SYSTEM_STATE_INACTIVE);
+    assert_int_equal(m.contactor_req, CONTACTORS_REQUEST_OPEN);
+}
+
+static void test_fault_reset_refused_while_present(void **state) {
+    (void) state;
+    bms_model_t m;
+    const bms_event_type_t types[] = {ERR_BATTERY_VOLTAGE_VERY_LOW};
+    enter_fault(&m, types, 1);
+
+    // Still raised by its check
+    raise_bms_event(ERR_BATTERY_VOLTAGE_VERY_LOW, 0);
+    request_fault_reset(&m);
+    assert_int_equal(m.system_sm.state, SYSTEM_STATE_FAULT);
+    assert_int_equal(get_event_level(ERR_BATTERY_VOLTAGE_VERY_LOW), LEVEL_FATAL);
+    assert_int_equal(m.contactor_req, CONTACTORS_REQUEST_FORCE_OPEN);
+
+    // Gone a moment, then back: still present
+    clear_bms_event(ERR_BATTERY_VOLTAGE_VERY_LOW);
+    raise_bms_event(ERR_BATTERY_VOLTAGE_VERY_LOW, 0);
+    request_fault_reset(&m);
+    assert_int_equal(m.system_sm.state, SYSTEM_STATE_FAULT);
+}
+
+static void test_fault_reset_is_all_or_nothing(void **state) {
+    (void) state;
+    bms_model_t m;
+    const bms_event_type_t types[] = {ERR_BATTERY_VOLTAGE_VERY_LOW, ERR_VOLTAGE_MISMATCH};
+    enter_fault(&m, types, 2);
+
+    clear_bms_event(ERR_VOLTAGE_MISMATCH);
+    request_fault_reset(&m);
+    assert_int_equal(m.system_sm.state, SYSTEM_STATE_FAULT);
+    // The gone one isn't cleared either, so the fault stays as it was
+    assert_int_equal(get_event_level(ERR_VOLTAGE_MISMATCH), LEVEL_FATAL);
+    assert_int_equal(get_event_level(ERR_BATTERY_VOLTAGE_VERY_LOW), LEVEL_FATAL);
+}
+
+static void test_fault_reset_refused_for_restart_only_events(void **state) {
+    (void) state;
+    bms_model_t m;
+    const bms_event_type_t types[] = {ERR_FUSE_VOLTAGE_DROP_HIGH};
+    enter_fault(&m, types, 1);
+
+    // The fuse check reports it gone as soon as the contactors are open
+    clear_bms_event(ERR_FUSE_VOLTAGE_DROP_HIGH);
+    assert_true(bms_event_condition_gone(ERR_FUSE_VOLTAGE_DROP_HIGH, 1000));
+    request_fault_reset(&m);
+    assert_int_equal(m.system_sm.state, SYSTEM_STATE_FAULT);
+    assert_int_equal(get_event_level(ERR_FUSE_VOLTAGE_DROP_HIGH), LEVEL_FATAL);
+
+    // Raised FATAL outright
+    bms_model_t m2;
+    reset_events();
+    reset_model_for_test(&m2);
+    m2.system_sm.state = SYSTEM_STATE_INACTIVE;
+    raise_bms_event(ERR_BOARD_MISMATCH, 0);
+    system_sm_tick(&m2);
+    assert_int_equal(m2.system_sm.state, SYSTEM_STATE_FAULT);
+    request_fault_reset(&m2);
+    assert_int_equal(m2.system_sm.state, SYSTEM_STATE_FAULT);
+}
+
+static void test_fault_reset_refused_once_the_check_is_old(void **state) {
+    (void) state;
+    bms_model_t m;
+    const bms_event_type_t types[] = {ERR_VOLTAGE_MISMATCH};
+    enter_fault(&m, types, 1);
+
+    clear_bms_event(ERR_VOLTAGE_MISMATCH);
+    // Its check hasn't run since (readings otherwise fresh)
+    advance_time(CELL_VOLTAGE_STALE_THRESHOLD_SLOW_MS + 1);
+    request_fault_reset(&m);
+    assert_int_equal(m.system_sm.state, SYSTEM_STATE_FAULT);
+}
+
+static void test_fault_reset_refused_when_supervisor_latched(void **state) {
+    (void) state;
+    bms_model_t m;
+    const bms_event_type_t types[] = {ERR_VOLTAGE_MISMATCH};
+    enter_fault(&m, types, 1);
+    clear_bms_event(ERR_VOLTAGE_MISMATCH);
+
+    m.supervisor_millis = stored_millis;
+    m.supervisor.state = SUP_STATE_LATCHED;
+    request_fault_reset(&m);
+    assert_int_equal(m.system_sm.state, SYSTEM_STATE_FAULT);
+    assert_int_equal(get_event_level(ERR_VOLTAGE_MISMATCH), LEVEL_FATAL);
+
+    m.supervisor.state = SUP_STATE_OFF;
+    request_fault_reset(&m);
+    assert_int_equal(m.system_sm.state, SYSTEM_STATE_INACTIVE);
+}
+
+static void test_fault_reset_refused_with_stale_readings(void **state) {
+    (void) state;
+    bms_model_t m;
+    const bms_event_type_t types[] = {ERR_VOLTAGE_MISMATCH};
+    enter_fault(&m, types, 1);
+    clear_bms_event(ERR_VOLTAGE_MISMATCH);
+
+    m.system_req = SYSTEM_REQUEST_FAULT_RESET;
+    m.cell_voltage_millis = 0;
+    system_sm_tick(&m);
+    assert_int_equal(m.system_sm.state, SYSTEM_STATE_FAULT);
+    assert_int_equal(get_event_level(ERR_VOLTAGE_MISMATCH), LEVEL_FATAL);
+}
+
+static void test_fault_reset_refused_during_calibration(void **state) {
+    (void) state;
+    bms_model_t m;
+    const bms_event_type_t types[] = {ERR_VOLTAGE_MISMATCH};
+    enter_fault(&m, types, 1);
+    clear_bms_event(ERR_VOLTAGE_MISMATCH);
+
+    m.calibration_sm.state = CALIBRATION_STATE_LONG_MEASURING;
+    request_fault_reset(&m);
+    assert_int_equal(m.system_sm.state, SYSTEM_STATE_FAULT);
+}
+
+// FAULT without a fatal event (init or calibration timeout): leaves once
+// every reading is fresh
+static void test_fault_reset_without_fatal_events(void **state) {
+    (void) state;
+    bms_model_t m = {0};
+    reset_model_for_test(&m);
+    m.system_sm.state = SYSTEM_STATE_FAULT;
+    m.system_sm.last_transition_time = stored_millis64;
+
+    m.system_req = SYSTEM_REQUEST_FAULT_RESET;
+    m.temperature_millis = 0;
+    system_sm_tick(&m);
+    assert_int_equal(m.system_sm.state, SYSTEM_STATE_FAULT);
+    assert_int_equal(m.system_req, SYSTEM_REQUEST_NULL);
+
+    request_fault_reset(&m);
+    assert_int_equal(m.system_sm.state, SYSTEM_STATE_INACTIVE);
+}
+
+static void test_fault_reset_outside_fault_does_nothing(void **state) {
+    (void) state;
+    bms_model_t m = {0};
+    reset_model_for_test(&m);
+    m.system_sm.state = SYSTEM_STATE_OPERATING;
+    m.system_sm.last_transition_time = stored_millis64;
+    m.operating = true;
+
+    request_fault_reset(&m);
+    assert_int_equal(m.system_sm.state, SYSTEM_STATE_OPERATING);
+    assert_true(m.operating);
+    assert_int_equal(m.contactor_req, CONTACTORS_REQUEST_CLOSE);
+}
+
+// ============================================================================
 // Main
 // ============================================================================
 
@@ -369,6 +586,18 @@ int main(void) {
         // Calibration
         cmocka_unit_test_setup(test_calibration_completes_returns_to_inactive, setup),
         cmocka_unit_test_setup(test_calibration_timeout_causes_fault, setup),
+
+        // Fault reset
+        cmocka_unit_test_setup(test_fault_reset_clears_gone_conditions, setup),
+        cmocka_unit_test_setup(test_fault_reset_refused_while_present, setup),
+        cmocka_unit_test_setup(test_fault_reset_is_all_or_nothing, setup),
+        cmocka_unit_test_setup(test_fault_reset_refused_for_restart_only_events, setup),
+        cmocka_unit_test_setup(test_fault_reset_refused_once_the_check_is_old, setup),
+        cmocka_unit_test_setup(test_fault_reset_refused_when_supervisor_latched, setup),
+        cmocka_unit_test_setup(test_fault_reset_refused_with_stale_readings, setup),
+        cmocka_unit_test_setup(test_fault_reset_refused_during_calibration, setup),
+        cmocka_unit_test_setup(test_fault_reset_without_fatal_events, setup),
+        cmocka_unit_test_setup(test_fault_reset_outside_fault_does_nothing, setup),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

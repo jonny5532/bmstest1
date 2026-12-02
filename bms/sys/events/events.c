@@ -57,6 +57,8 @@ void record_bms_event(bms_event_type_t type, uint64_t data, bool repeat) {
 
     slot->timestamp = now;
     slot->data64 = data;
+    // The condition is back (or still there)
+    slot->ok_at = 0;
     if(slot->level == LEVEL_NONE || repeat) {
         // Only increment count if new event or repeating
         slot->count = sadd_u16(slot->count, 1);
@@ -82,7 +84,10 @@ void clear_bms_event(bms_event_type_t type) {
 
     bms_event_slot_t *slot = &bms_event_slots[type];
     if(slot->level == LEVEL_FATAL) {
-        // Can't clear a fatal event
+        // Can't clear a fatal event, but note that its condition has gone,
+        // for a fault reset (0 means not seen, so avoid it)
+        millis_t now = millis();
+        slot->ok_at = now ? now : 1;
         return;
     }
 
@@ -90,6 +95,64 @@ void clear_bms_event(bms_event_type_t type) {
         info_printf("Event %s cleared: was Level %s, Count %u\n",
             EVENT_TYPE_NAMES[type], EVENT_LEVELS[slot->level], slot->count);
         slot->level = LEVEL_NONE;
+        recalculate_highest_level();
+    }
+}
+
+bool bms_event_needs_restart(bms_event_type_t type) {
+    switch(type) {
+        // Raised once at boot, or for a restart: no check ever clears them
+        case ERR_RESTARTING:
+        case ERR_BOARD_MISMATCH:
+        // Contactor faults. Each one is a contactor, its auxiliary or drive,
+        // or the precharge path failing (welded, not closing, precharge not
+        // reaching the output voltage or not limiting the current). They are
+        // only checked while the contactors are being driven, so they can't
+        // be re-checked with the contactors open, and the next close would
+        // be the test. Someone should look first.
+        case ERR_CONTACTOR_POS_STUCK_OPEN:
+        case ERR_CONTACTOR_POS_STUCK_CLOSED:
+        case ERR_CONTACTOR_NEG_STUCK_OPEN:
+        case ERR_CONTACTOR_NEG_STUCK_CLOSED:
+        case ERR_CONTACTOR_PRE_STUCK_OPEN:
+        case ERR_CONTACTOR_PRE_STUCK_CLOSED:
+        case ERR_CONTACTOR_PRECHARGE_VOLTAGE_TOO_HIGH:
+        case ERR_CONTACTOR_PRECHARGE_CURRENT_TOO_HIGH:
+        case ERR_CONTACTOR_CLOSING_FAILED:
+        // A blown or failing fuse. Only measured while closed: the check
+        // reports it gone as soon as the contactors open.
+        case ERR_FUSE_VOLTAGE_DROP_HIGH:
+        // The supervisor cut the contactor drivers under the BMS. It latches
+        // too, until the BMS restarts.
+        case ERR_SUPERVISOR_DISABLED_CONTACTORS:
+        // A cell went past its hard limit for seconds: the cell may be
+        // damaged (plating above, copper dissolution below), so it wants a
+        // person's look, not a remote reset
+        case ERR_CELL_VOLTAGE_VERY_LOW:
+        case ERR_CELL_VOLTAGE_VERY_HIGH:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool bms_event_condition_gone(bms_event_type_t type, millis_t max_age_ms) {
+    if (type >= ERR_HIGHEST) return false;
+
+    const bms_event_slot_t *slot = &bms_event_slots[type];
+    return slot->ok_at != 0 && (millis_t)(millis() - slot->ok_at) <= max_age_ms;
+}
+
+void clear_fatal_bms_event(bms_event_type_t type) {
+    if (type >= ERR_HIGHEST) return;
+
+    bms_event_slot_t *slot = &bms_event_slots[type];
+    if(slot->level != LEVEL_NONE) {
+        info_printf("Event %s cleared by fault reset: was Level %s, Count %u, Data 0x%016llX\n",
+            EVENT_TYPE_NAMES[type], EVENT_LEVELS[slot->level], slot->count,
+            (unsigned long long)slot->data64);
+        slot->level = LEVEL_NONE;
+        slot->ok_at = 0;
         recalculate_highest_level();
     }
 }
