@@ -524,6 +524,130 @@ static void test_overcurrent_accumulation(void **state) {
     assert_int_not_equal(get_event_level(ERR_OVERCURRENT_DISCHARGING), LEVEL_NONE);
 }
 
+// ============================================================================
+// Fault reset: a FATAL event's check reporting its condition gone
+// ============================================================================
+
+// Run the safety checks and event escalation for duration_ms, 100ms at a
+// time, with every reading fresh
+static void run_safety_checks(bms_model_t *model, uint32_t duration_ms) {
+    for(uint32_t t = 0; t < duration_ms; t += 100) {
+        stored_millis += 100;
+        stored_millis64 += 100;
+        model->high_voltages.battery_millis = stored_millis;
+        model->cell_voltage_millis = stored_millis;
+        model->temperature_millis = stored_millis;
+        model->current_millis = stored_millis;
+        confirm_battery_safety(model);
+        events_tick();
+    }
+}
+
+static void test_fatal_event_condition_gone_tracks_its_check(void **state) {
+    (void) state;
+    events_tick();
+    raise_bms_event(ERR_BATTERY_VOLTAGE_VERY_LOW, 0);
+    stored_millis += 1100;
+    events_tick();
+    assert_int_equal(get_event_level(ERR_BATTERY_VOLTAGE_VERY_LOW), LEVEL_FATAL);
+    // Never checked fine since it was raised
+    assert_false(bms_event_condition_gone(ERR_BATTERY_VOLTAGE_VERY_LOW, 60000));
+
+    // The check finds it fine: still latched, but now known to be gone
+    clear_bms_event(ERR_BATTERY_VOLTAGE_VERY_LOW);
+    assert_int_equal(get_event_level(ERR_BATTERY_VOLTAGE_VERY_LOW), LEVEL_FATAL);
+    assert_true(bms_event_condition_gone(ERR_BATTERY_VOLTAGE_VERY_LOW, 60000));
+
+    // Back again: not gone
+    raise_bms_event(ERR_BATTERY_VOLTAGE_VERY_LOW, 0);
+    assert_false(bms_event_condition_gone(ERR_BATTERY_VOLTAGE_VERY_LOW, 60000));
+
+    // Gone, but the check hasn't said so for longer than the limit
+    clear_bms_event(ERR_BATTERY_VOLTAGE_VERY_LOW);
+    stored_millis += 60000;
+    assert_true(bms_event_condition_gone(ERR_BATTERY_VOLTAGE_VERY_LOW, 60000));
+    stored_millis += 1;
+    assert_false(bms_event_condition_gone(ERR_BATTERY_VOLTAGE_VERY_LOW, 60000));
+}
+
+static void test_clear_fatal_event(void **state) {
+    (void) state;
+    raise_bms_event(ERR_BOARD_MISMATCH, 0x1234);
+    assert_int_equal(get_event_level(ERR_BOARD_MISMATCH), LEVEL_FATAL);
+    assert_int_equal(get_highest_event_level(), LEVEL_FATAL);
+
+    // An ordinary clear can't
+    clear_bms_event(ERR_BOARD_MISMATCH);
+    assert_int_equal(get_event_level(ERR_BOARD_MISMATCH), LEVEL_FATAL);
+
+    clear_fatal_bms_event(ERR_BOARD_MISMATCH);
+    assert_int_equal(get_event_level(ERR_BOARD_MISMATCH), LEVEL_NONE);
+    assert_int_equal(get_highest_event_level(), LEVEL_NONE);
+    // The record of it stays
+    assert_int_equal(get_event_count(ERR_BOARD_MISMATCH), 1);
+    assert_false(bms_event_condition_gone(ERR_BOARD_MISMATCH, 60000));
+}
+
+// The case that prompted the fault reset: the HV sense lead off for a moment
+// latches BATTERY_VOLTAGE_VERY_LOW and VOLTAGE_MISMATCH; with it back, both
+// checks find their condition gone.
+static void test_hv_sense_dropout_latches_then_reads_gone(void **state) {
+    (void) state;
+    bms_model_t model = {0};
+    setup_model(&model);
+    model.cell_voltage_total_mV = NUM_CELLS * 3500;
+    model.high_voltages.battery = NUM_CELLS * 3.5f;
+    events_tick();
+
+    run_safety_checks(&model, 1000);
+    assert_int_equal(get_event_level(ERR_BATTERY_VOLTAGE_VERY_LOW), LEVEL_NONE);
+    assert_int_equal(get_event_level(ERR_VOLTAGE_MISMATCH), LEVEL_NONE);
+
+    // Lead off: the pack voltage reads 0
+    model.high_voltages.battery = 0.0f;
+    run_safety_checks(&model, CELL_VOLTAGE_FAULT_ESCALATION_MS + 500);
+    assert_int_equal(get_event_level(ERR_BATTERY_VOLTAGE_VERY_LOW), LEVEL_FATAL);
+    assert_int_equal(get_event_level(ERR_VOLTAGE_MISMATCH), LEVEL_FATAL);
+    assert_false(bms_event_condition_gone(ERR_BATTERY_VOLTAGE_VERY_LOW, 60000));
+    assert_false(bms_event_condition_gone(ERR_VOLTAGE_MISMATCH, 60000));
+
+    // Lead back
+    model.high_voltages.battery = NUM_CELLS * 3.5f;
+    run_safety_checks(&model, 200);
+    assert_int_equal(get_event_level(ERR_BATTERY_VOLTAGE_VERY_LOW), LEVEL_FATAL);
+    assert_int_equal(get_event_level(ERR_VOLTAGE_MISMATCH), LEVEL_FATAL);
+    assert_true(bms_event_condition_gone(ERR_BATTERY_VOLTAGE_VERY_LOW, 60000));
+    assert_true(bms_event_condition_gone(ERR_VOLTAGE_MISMATCH, 60000));
+}
+
+static void test_events_that_need_a_restart(void **state) {
+    (void) state;
+    extern const bms_event_level_t EVENT_TYPE_LEVELS[];
+    extern const uint16_t EVENT_TYPE_LEEWAY[];
+
+    for(int i = 0; i < ERR_HIGHEST; i++) {
+        // Raised FATAL from the start, or by a count of failures: nothing
+        // re-checks them
+        if(EVENT_TYPE_LEVELS[i] == LEVEL_FATAL ||
+           (EVENT_TYPE_LEVELS[i] == LEVEL_WARNING && EVENT_TYPE_LEEWAY[i] > 0)) {
+            assert_true(bms_event_needs_restart(i));
+        }
+    }
+
+    assert_true(bms_event_needs_restart(ERR_CONTACTOR_POS_STUCK_CLOSED));
+    assert_true(bms_event_needs_restart(ERR_CONTACTOR_NEG_STUCK_CLOSED));
+    assert_true(bms_event_needs_restart(ERR_SUPERVISOR_DISABLED_CONTACTORS));
+    assert_true(bms_event_needs_restart(ERR_FUSE_VOLTAGE_DROP_HIGH));
+    assert_true(bms_event_needs_restart(ERR_CELL_VOLTAGE_VERY_HIGH));
+    assert_true(bms_event_needs_restart(ERR_CELL_VOLTAGE_VERY_LOW));
+
+    assert_false(bms_event_needs_restart(ERR_BATTERY_VOLTAGE_VERY_LOW));
+    assert_false(bms_event_needs_restart(ERR_VOLTAGE_MISMATCH));
+    assert_false(bms_event_needs_restart(ERR_CELL_VOLTAGES_STALE));
+    assert_false(bms_event_needs_restart(ERR_BATTERY_TEMPERATURE_VERY_HIGH));
+    assert_false(bms_event_needs_restart(ERR_CELL_VOLTAGE_LOW));
+}
+
 int main(void) {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test_setup(test_manual_trigger, setup),
@@ -543,6 +667,10 @@ int main(void) {
         cmocka_unit_test_setup(test_cell_voltage_low_escalates_after_an_hour, setup),
         cmocka_unit_test_setup(test_cell_voltage_low_recovery_resets_escalation, setup),
         cmocka_unit_test_setup(test_overcurrent_accumulation, setup),
+        cmocka_unit_test_setup(test_fatal_event_condition_gone_tracks_its_check, setup),
+        cmocka_unit_test_setup(test_clear_fatal_event, setup),
+        cmocka_unit_test_setup(test_hv_sense_dropout_latches_then_reads_gone, setup),
+        cmocka_unit_test_setup(test_events_that_need_a_restart, setup),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

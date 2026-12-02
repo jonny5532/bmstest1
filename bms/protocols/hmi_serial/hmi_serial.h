@@ -212,7 +212,7 @@ another register's value.
                                                   // 0 goes back to the profile's ACTUAL_CAPACITY_AH
 
 // 0x30xx: commands
-#define HMI_REG_SYSTEM_REQUEST             0x3000 // uint8, system_requests_t (6 = zero the isolation monitor)
+#define HMI_REG_SYSTEM_REQUEST             0x3000 // uint8, system_requests_t (6 = zero the isolation monitor, 7 = fault reset)
 
 /* 
 

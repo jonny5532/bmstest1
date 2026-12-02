@@ -43,6 +43,10 @@ typedef struct {
     uint16_t count;
     uint16_t level;
     uint16_t accumulator;
+    // For a FATAL event: when its check last found the condition gone (by
+    // calling clear_bms_event()), if it has since the event was last raised;
+    // 0 otherwise. Read by the fault reset (bms_event_condition_gone()).
+    millis_t ok_at;
 } bms_event_slot_t;
 
 typedef enum {
@@ -192,6 +196,19 @@ typedef enum {
 
 void record_bms_event(bms_event_type_t event_type, uint64_t data, bool repeat);
 void clear_bms_event(bms_event_type_t type);
+
+// Fault reset (operator request, see system.c). A FATAL event stays latched
+// whatever its check finds later; these let a person clear one whose
+// condition has gone, without a restart.
+
+// Whether a FATAL event can only be cleared by restarting the BMS.
+bool bms_event_needs_restart(bms_event_type_t type);
+// Whether the event's check has found its condition gone since the event was
+// last raised, no longer than max_age_ms ago.
+bool bms_event_condition_gone(bms_event_type_t type, millis_t max_age_ms);
+// Clears a FATAL event regardless. Only for the fault reset, after the checks
+// above.
+void clear_fatal_bms_event(bms_event_type_t type);
 void print_bms_events();
 uint16_t get_highest_event_level();
 void events_tick();

@@ -29,6 +29,9 @@ typedef enum system_requests
     SYSTEM_REQUEST_CALIBRATE_OFFLINE_SHORT = 4,
     SYSTEM_REQUEST_CALIBRATE_ONLINE = 5,
     SYSTEM_REQUEST_CALIBRATE_ISOLATION = 6,
+    // Operator fault reset: leave FAULT for INACTIVE (contactors open) if
+    // every FATAL event's condition has gone (system.c, fault_reset())
+    SYSTEM_REQUEST_FAULT_RESET = 7,
 } system_requests_t;
 
 void system_sm_tick(bms_model_t *model);
