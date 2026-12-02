@@ -115,6 +115,38 @@ static void test_lifetime_registers(void **state) {
     assert_int_equal(read_uint32_register(HMI_REG_LIFETIME_DISCHARGED_WH), 3456u);
 }
 
+static int32_t read_int32_register(uint16_t reg_id) {
+    uint8_t buf[16];
+    uint8_t len = hmi_append_register_value(buf, reg_id, &model);
+    assert_int_equal(len, 2 + 1 + 4);
+    assert_int_equal((uint16_t)buf[0] | ((uint16_t)buf[1] << 8), reg_id);
+    assert_int_equal(buf[2], HMI_TYPE_INT32);
+    return (int32_t)((uint32_t)buf[3] | ((uint32_t)buf[4] << 8) | ((uint32_t)buf[5] << 16) | ((uint32_t)buf[6] << 24));
+}
+
+// The HV readings go out as signed mV. Below zero is normal (across an open
+// negative contactor it is about minus half the pack), and must not turn into 0.
+static void test_high_voltages_are_signed_mV(void **state) {
+    (void) state;
+    model.high_voltages.battery = 342.5f;
+    model.high_voltages.output = -3.25f;
+    model.high_voltages.pos_contactor = 161.75f;
+    model.high_voltages.neg_contactor = -169.5f;
+    model.high_voltages.link = -9.0f;
+    assert_int_equal(read_int32_register(HMI_REG_BATTERY_VOLTAGE), 342500);
+    assert_int_equal(read_int32_register(HMI_REG_OUTPUT_VOLTAGE), -3250);
+    assert_int_equal(read_int32_register(HMI_REG_POS_CONTACTOR_VOLTAGE), 161750);
+    assert_int_equal(read_int32_register(HMI_REG_NEG_CONTACTOR_VOLTAGE), -169500);
+    assert_int_equal(read_int32_register(HMI_REG_LINK_VOLTAGE), -9000);
+    // Out of range or not a number: clamped, never undefined
+    model.high_voltages.link = -1e9f;
+    assert_int_equal(read_int32_register(HMI_REG_LINK_VOLTAGE), INT32_MIN);
+    model.high_voltages.link = 1e9f;
+    assert_int_equal(read_int32_register(HMI_REG_LINK_VOLTAGE), INT32_MAX);
+    model.high_voltages.link = NAN;
+    assert_int_equal(read_int32_register(HMI_REG_LINK_VOLTAGE), 0);
+}
+
 static void test_unknown_register_writes_nothing(void **state) {
     (void) state;
     uint8_t buf[16];
@@ -264,6 +296,7 @@ int main(void) {
         cmocka_unit_test_setup(test_mcu_temperature_register, setup),
         cmocka_unit_test_setup(test_build_id_registers, setup),
         cmocka_unit_test_setup(test_lifetime_registers, setup),
+        cmocka_unit_test_setup(test_high_voltages_are_signed_mV, setup),
         cmocka_unit_test_setup(test_unknown_register_writes_nothing, setup),
         cmocka_unit_test_setup(test_protocol_version, setup),
         cmocka_unit_test_setup(test_register_table_sorted_and_unique, setup),

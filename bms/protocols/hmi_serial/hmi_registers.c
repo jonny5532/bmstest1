@@ -200,6 +200,23 @@ bool hmi_register_is_available(uint16_t reg_id, bms_model_t *model) {
     return true;
 }
 
+// A voltage (V) as signed mV, for the INT32 voltage registers. Through int32_t:
+// a negative float cast straight to uint32_t is undefined, and on the RP2350
+// it gives 0, so every negative reading reached the HMI as 0 V.
+static uint32_t volts_to_mV_register(float volts) {
+    float mV = volts * 1000.0f;
+    if (isnan(mV)) {
+        return 0;
+    }
+    if (mV >= 2147483520.0f) {
+        return (uint32_t)INT32_MAX;
+    }
+    if (mV <= -2147483648.0f) {
+        return (uint32_t)INT32_MIN;
+    }
+    return (uint32_t)(int32_t)mV;
+}
+
 uint8_t hmi_append_register_value(uint8_t *buf, uint16_t reg_id, bms_model_t *model) {
     uint8_t idx = 0;
     idx += hmi_buf_append_uint16(&buf[idx], reg_id);
@@ -232,23 +249,23 @@ uint8_t hmi_append_register_value(uint8_t *buf, uint16_t reg_id, bms_model_t *mo
             break;
         case HMI_REG_BATTERY_VOLTAGE:
             buf[idx++] = HMI_TYPE_INT32;
-            idx += hmi_buf_append_uint32(&buf[idx], (uint32_t)(model->high_voltages.battery * 1000));
+            idx += hmi_buf_append_uint32(&buf[idx], volts_to_mV_register(model->high_voltages.battery));
             break;
         case HMI_REG_OUTPUT_VOLTAGE:
             buf[idx++] = HMI_TYPE_INT32;
-            idx += hmi_buf_append_uint32(&buf[idx], (uint32_t)(model->high_voltages.output * 1000));
+            idx += hmi_buf_append_uint32(&buf[idx], volts_to_mV_register(model->high_voltages.output));
             break;
         case HMI_REG_POS_CONTACTOR_VOLTAGE:
             buf[idx++] = HMI_TYPE_INT32;
-            idx += hmi_buf_append_uint32(&buf[idx], (uint32_t)(model->high_voltages.pos_contactor * 1000));
+            idx += hmi_buf_append_uint32(&buf[idx], volts_to_mV_register(model->high_voltages.pos_contactor));
             break;
         case HMI_REG_NEG_CONTACTOR_VOLTAGE:
             buf[idx++] = HMI_TYPE_INT32;
-            idx += hmi_buf_append_uint32(&buf[idx], (uint32_t)(model->high_voltages.neg_contactor * 1000));
+            idx += hmi_buf_append_uint32(&buf[idx], volts_to_mV_register(model->high_voltages.neg_contactor));
             break;
         case HMI_REG_LINK_VOLTAGE:
             buf[idx++] = HMI_TYPE_INT32;
-            idx += hmi_buf_append_uint32(&buf[idx], (uint32_t)(model->high_voltages.link * 1000));
+            idx += hmi_buf_append_uint32(&buf[idx], volts_to_mV_register(model->high_voltages.link));
             break;
         case HMI_REG_SHUNT_DIE_TEMP:
             buf[idx++] = HMI_TYPE_FLOAT;
