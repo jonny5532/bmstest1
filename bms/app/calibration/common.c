@@ -2,7 +2,20 @@
 #include "sys/logging/logging.h"
 #include <math.h>
 
+// The voltage multipliers are calibrated against the sum of the cell voltages,
+// so that sum must be a recent reading
+static bool cell_sum_fresh(const bms_model_t *model, const char *name) {
+    if(model->cell_voltage_millis > 0 && millis_recent_enough(model->cell_voltage_millis, CELL_VOLTAGE_STALE_THRESHOLD_MS)) {
+        return true;
+    }
+    error_printf("%s calibration failed: no recent cell voltages to calibrate against\n", name);
+    return false;
+}
+
 bool calibrate_battery_voltage(bms_model_t *model, int32_t raw_val, float sample_count) {
+    if(!cell_sum_fresh(model, "Battery voltage")) {
+        return false;
+    }
     float mul = (float)model->cell_voltage_total_mV * 0.001f * sample_count / (float)raw_val;
 
     if(mul > MIN_CALIBRATION_MUL && mul < MAX_CALIBRATION_MUL) {
@@ -16,6 +29,9 @@ bool calibrate_battery_voltage(bms_model_t *model, int32_t raw_val, float sample
 }
 
 bool calibrate_output_voltage(bms_model_t *model, int32_t raw_val, float sample_count) {
+    if(!cell_sum_fresh(model, "Output voltage")) {
+        return false;
+    }
     float mul = (float)model->cell_voltage_total_mV * 0.001f * sample_count / (float)raw_val;
 
     if(mul > MIN_CALIBRATION_MUL && mul < MAX_CALIBRATION_MUL) {
@@ -82,6 +98,9 @@ bool calibrate_neg_contactor(bms_model_t *model, int32_t raw_val, float sample_c
 bool calibrate_link_voltage(bms_model_t *model, int32_t raw_val, float sample_count) {
     // Channel 7 measures LinkNeg - LinkPos, so negate to get the link voltage.
     // With the contactors closed the link rail sits at the battery voltage.
+    if(!cell_sum_fresh(model, "Link voltage")) {
+        return false;
+    }
     float mul = (float)model->cell_voltage_total_mV * 0.001f * sample_count / (float)(-raw_val);
 
     if(mul > MIN_CALIBRATION_MUL && mul < MAX_CALIBRATION_MUL) {
@@ -98,17 +117,29 @@ bool calibrate_pos_contactor(bms_model_t *model, int32_t raw_val, float sample_c
     // Rev1 measures directly across the pos contactor, which reads ~0V while
     // the contactors are closed, so calibrate the offset (like the neg
     // contactor). Should run after battery and link voltage calibration.
-    return calibrate_contactor_offset(
+    // The offset scales with the pack voltage, so the pack voltage it was
+    // taken at is saved with it (see pos_contactor_offset_V).
+    if(!cell_sum_fresh(model, "Pos contactor")) {
+        return false;
+    }
+    if(!calibrate_contactor_offset(
         "Pos", raw_val, sample_count,
         model->battery_voltage_mul, model->link_voltage_mul,
         MIN_POS_CONTACTOR_OFFSET_MV, MAX_POS_CONTACTOR_OFFSET_MV,
         &model->pos_contactor_mul, &model->pos_contactor_offset_mV
-    );
+    )) {
+        return false;
+    }
+    model->pos_contactor_offset_pack_V = (float)model->cell_voltage_total_mV * 0.001f;
+    return true;
 }
 
 #else
 
 bool calibrate_pos_contactor(bms_model_t *model, int32_t raw_val, float sample_count) {
+    if(!cell_sum_fresh(model, "Pos contactor")) {
+        return false;
+    }
     float mul = (float)model->cell_voltage_total_mV * 0.001f * sample_count / (float)raw_val;
 
     if(mul > MIN_CALIBRATION_MUL && mul < MAX_CALIBRATION_MUL) {
@@ -124,14 +155,15 @@ bool calibrate_pos_contactor(bms_model_t *model, int32_t raw_val, float sample_c
 #endif
 
 bool calibrate_current_offset(bms_model_t *model, int32_t raw_offset) {
-    if(raw_offset > MIN_CURRENT_OFFSET && raw_offset < MAX_CURRENT_OFFSET) {
+    if(raw_offset > -MAX_CURRENT_OFFSET && raw_offset < MAX_CURRENT_OFFSET) {
         info_printf("Current calibration complete: offset=%" PRId32 "\n", raw_offset);
         model->current_offset = raw_offset;
         // The SoC filter's learned bias was relative to the old offset
         ekf_reset_bias(model);
         return true;
     } else {
-        error_printf("Current calibration out of range: %" PRId32 "\n", raw_offset);
+        error_printf("Current calibration out of range: offset=%" PRId32 " (limit +/-%d, 4 per mA): "
+                     "is current flowing, or the shunt unplugged?\n", raw_offset, MAX_CURRENT_OFFSET);
         return false;
     }
 }

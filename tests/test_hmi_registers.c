@@ -83,6 +83,51 @@ static void test_mcu_temperature_register(void **state) {
     assert_true(read_float_register(HMI_REG_MCU_TEMPERATURE) == 47.3f);
 }
 
+static uint8_t read_uint8_register(uint16_t reg_id) {
+    uint8_t buf[16];
+    uint8_t len = hmi_append_register_value(buf, reg_id, &model);
+    assert_int_equal(len, 2 + 1 + 1);
+    assert_int_equal((uint16_t)buf[0] | ((uint16_t)buf[1] << 8), reg_id);
+    assert_int_equal(buf[2], HMI_TYPE_UINT8);
+    return buf[3];
+}
+
+static void test_hv_calibrated_register(void **state) {
+    (void) state;
+    // A fresh board: every multiplier zero, the defaults in use
+    assert_true(hmi_register_is_available(HMI_REG_HV_CALIBRATED, &model));
+    assert_int_equal(read_uint8_register(HMI_REG_HV_CALIBRATED), 0);
+
+    // What the long offline calibration leaves (the multipliers are ~0.008-0.018)
+    model.battery_voltage_mul = 0.0125f;
+    model.output_voltage_mul = 0.0126f;
+    model.neg_contactor_mul = 0.0125f;
+    model.pos_contactor_mul = 0.0125f;
+    model.link_voltage_mul = 0.0124f;
+    assert_int_equal(read_uint8_register(HMI_REG_HV_CALIBRATED), 1);
+
+    // Any one channel missing (e.g. a short calibration only) is not calibrated
+    float *required[] = {
+        &model.battery_voltage_mul, &model.output_voltage_mul,
+        &model.neg_contactor_mul, &model.pos_contactor_mul,
+    };
+    for(size_t i = 0; i < sizeof(required) / sizeof(required[0]); i++) {
+        float saved = *required[i];
+        *required[i] = 0.0f;
+        assert_int_equal(read_uint8_register(HMI_REG_HV_CALIBRATED), 0);
+        *required[i] = saved;
+        assert_int_equal(read_uint8_register(HMI_REG_HV_CALIBRATED), 1);
+    }
+
+    // The link channel only exists on rev 1 boards
+    model.link_voltage_mul = 0.0f;
+#if IS_BMS_BOARD(REV1)
+    assert_int_equal(read_uint8_register(HMI_REG_HV_CALIBRATED), 0);
+#else
+    assert_int_equal(read_uint8_register(HMI_REG_HV_CALIBRATED), 1);
+#endif
+}
+
 static uint32_t read_uint32_register(uint16_t reg_id) {
     uint8_t buf[16];
     uint8_t len = hmi_append_register_value(buf, reg_id, &model);
@@ -262,6 +307,7 @@ int main(void) {
         cmocka_unit_test_setup(test_temperature_min_max_are_exact_floats, setup),
         cmocka_unit_test_setup(test_temperature_min_max_available_after_first_reading, setup),
         cmocka_unit_test_setup(test_mcu_temperature_register, setup),
+        cmocka_unit_test_setup(test_hv_calibrated_register, setup),
         cmocka_unit_test_setup(test_build_id_registers, setup),
         cmocka_unit_test_setup(test_lifetime_registers, setup),
         cmocka_unit_test_setup(test_unknown_register_writes_nothing, setup),

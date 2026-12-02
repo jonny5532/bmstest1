@@ -32,6 +32,7 @@ static const hmi_register_info_t registers[] = {
     { HMI_REG_POS_CONTACTOR_VOLTAGE,  HMI_TYPE_INT32,  0 },
     { HMI_REG_NEG_CONTACTOR_VOLTAGE,  HMI_TYPE_INT32,  0 },
     { HMI_REG_LINK_VOLTAGE,           HMI_TYPE_INT32,  0 },
+    { HMI_REG_HV_CALIBRATED,          HMI_TYPE_UINT8,  0 },
     { HMI_REG_CURRENT,                HMI_TYPE_INT32,  0 },
     { HMI_REG_CHARGE,                 HMI_TYPE_INT64,  0 },
     { HMI_REG_CELL_VOLTAGE_MIN,       HMI_TYPE_INT16,  0 },
@@ -249,6 +250,10 @@ uint8_t hmi_append_register_value(uint8_t *buf, uint16_t reg_id, bms_model_t *mo
         case HMI_REG_LINK_VOLTAGE:
             buf[idx++] = HMI_TYPE_INT32;
             idx += hmi_buf_append_uint32(&buf[idx], (uint32_t)(model->high_voltages.link * 1000));
+            break;
+        case HMI_REG_HV_CALIBRATED:
+            buf[idx++] = HMI_TYPE_UINT8;
+            buf[idx++] = hv_calibrated(model) ? 1 : 0;
             break;
         case HMI_REG_SHUNT_DIE_TEMP:
             buf[idx++] = HMI_TYPE_FLOAT;

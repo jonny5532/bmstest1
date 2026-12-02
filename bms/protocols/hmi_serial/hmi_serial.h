@@ -111,6 +111,7 @@ another register's value.
 #define HMI_REG_POS_CONTACTOR_VOLTAGE  0x1102 // int32 (mV)
 #define HMI_REG_NEG_CONTACTOR_VOLTAGE  0x1103 // int32 (mV)
 #define HMI_REG_LINK_VOLTAGE           0x1104 // int32 (mV), rev1 boards only
+#define HMI_REG_HV_CALIBRATED          0x1105 // uint8, 1 once every HV voltage channel above is calibrated (system request 3, saved); 0 = default multipliers
 
 #define HMI_REG_CURRENT                0x1110 // int32 (mA)
 #define HMI_REG_CHARGE                 0x1111 // int64 (mC)

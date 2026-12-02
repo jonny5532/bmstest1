@@ -145,6 +145,8 @@ static void init_model() {
     info_printf("Board: %s\n", BMS_BOARD_NAME);
     info_printf("Capacity: %.1fAh%s (nameplate %.1fAh)\n", get_actual_capacity_mC(&model) / 3600000.0f,
                 model.actual_capacity_mC > 0 ? "" : " from the profile", (float)NAMEPLATE_CAPACITY_AH);
+    info_printf("HV calibration: %s\n", hv_calibrated(&model)
+                ? "saved" : "none, default multipliers (run the long offline calibration once)");
 
     model.current_filtered_mA = NAN;
     model.working_charge_current_limit_filtered_dA = NAN;
