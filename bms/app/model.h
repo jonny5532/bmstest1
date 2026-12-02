@@ -100,6 +100,12 @@ typedef struct {
     // Isolation monitor zero in ADC counts, as calibrated
     float isolation_zero_counts;
 
+    // Rev1: the pack voltage (cell sum, V) when pos_contactor_offset_mV was
+    // calibrated. The offset comes from a mismatch between two dividers that
+    // both sit at the pack voltage, so it scales with it. Zero in a save from
+    // before this field: the offset is then used as it is, as before.
+    float pos_contactor_offset_pack_V;
+
 } bms_model_persistent_slow_t;
 
 PERSIST_END
@@ -439,6 +445,24 @@ static inline bool hv_calibrated(const bms_model_t *model) {
     ok = ok && model->link_voltage_mul > 0.001f;
 #endif
     return ok;
+}
+
+// The pos contactor channel's offset correction (V) at a pack voltage of
+// pack_V. The offset is a fraction of the pack voltage, so it is scaled from
+// the pack voltage at calibration; a pack near 0 V then gets no correction.
+// Without a fresh pack voltage, or a calibration voltage (a save from older
+// firmware), the offset is used as it was calibrated.
+static inline float pos_contactor_offset_V(const bms_model_t *model, float pack_V, bool pack_fresh) {
+    float offset_V = 0.001f * model->pos_contactor_offset_mV;
+    float cal_V = model->pos_contactor_offset_pack_V;
+    // (written so that a NaN fails the checks)
+    if(!(cal_V > 1.0f) || !pack_fresh || !(pack_V > -10000.0f && pack_V < 10000.0f)) {
+        return offset_V;
+    }
+    float scale = pack_V / cal_V;
+    if(scale < 0.0f) scale = 0.0f;
+    if(scale > 1.5f) scale = 1.5f;
+    return offset_V * scale;
 }
 
 // The isolation zero in use: the calibrated one, else the board default

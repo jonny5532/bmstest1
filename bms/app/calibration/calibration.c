@@ -22,6 +22,7 @@ static struct {
     // Stored after the other settings, to keep the NVM layout
     float pos_contactor_offset_mV;
     float link_voltage_mul;
+    float pos_contactor_offset_pack_V;
 #endif
     float isolation_zero_counts;
 } calibration_before;
@@ -52,24 +53,46 @@ static void start_sequence(bms_model_t *model, calibration_state_t first_state) 
 #if IS_BMS_BOARD(REV1)
     calibration_before.pos_contactor_offset_mV = model->pos_contactor_offset_mV;
     calibration_before.link_voltage_mul = model->link_voltage_mul;
+    calibration_before.pos_contactor_offset_pack_V = model->pos_contactor_offset_pack_V;
 #endif
     state_transition((sm_t*)&model->calibration_sm, first_state);
 }
 
-// End the sequence, saving the new values if every step succeeded, otherwise
-// restoring the values from before it started
-static void finish_sequence(bms_model_t *model, bool ok) {
-    if (ok) {
-        nvm_save_persistent_slow(model);
-    } else {
-        *calibration_data(model) = calibration_before.data;
-        model->isolation_zero_counts = calibration_before.isolation_zero_counts;
+static void restore_calibration(bms_model_t *model) {
+    *calibration_data(model) = calibration_before.data;
+    model->isolation_zero_counts = calibration_before.isolation_zero_counts;
 #if IS_BMS_BOARD(REV1)
-        model->pos_contactor_offset_mV = calibration_before.pos_contactor_offset_mV;
-        model->link_voltage_mul = calibration_before.link_voltage_mul;
+    model->pos_contactor_offset_mV = calibration_before.pos_contactor_offset_mV;
+    model->link_voltage_mul = calibration_before.link_voltage_mul;
+    model->pos_contactor_offset_pack_V = calibration_before.pos_contactor_offset_pack_V;
 #endif
+}
+
+// End the sequence, saving the new values if every step succeeded, otherwise
+// restoring the values from before it started. Values that couldn't be saved
+// are restored too: they would be lost at the next restart, and until then
+// the board would report itself calibrated.
+static void finish_sequence(bms_model_t *model, bool ok) {
+    if (ok && !nvm_save_persistent_slow(model)) {
+        error_printf("Calibration not saved (NVM write failed): the previous values are kept\n");
+        ok = false;
+    }
+    if (!ok) {
+        restore_calibration(model);
     }
     state_transition((sm_t*)&model->calibration_sm, CALIBRATION_STATE_IDLE);
+}
+
+// A calibration step measures with the contactors in one state. They open by
+// themselves if current flows (or on a fault); readings averaged after that
+// would be wrong, so the sequence stops.
+static bool contactors_still(bms_model_t *model, enum contactors_states needed, const char *step) {
+    if (model->contactor_sm.state == needed) {
+        return true;
+    }
+    error_printf("%s calibration aborted: the contactors left the state it measures in\n", step);
+    finish_sequence(model, false);
+    return false;
 }
 
 void calibration_sm_tick(bms_model_t *model) {
@@ -116,6 +139,9 @@ void calibration_sm_tick(bms_model_t *model) {
             break;
 
         case CALIBRATION_STATE_LONG_STABILIZING:
+            if (!contactors_still(model, CONTACTORS_STATE_CALIBRATING_CLOSED, "Long")) {
+                break;
+            }
             if (state_timeout((sm_t*)sm, 2000)) {
                 ads1115_start_calibration(VOLTAGE_CALIBRATION_SAMPLES);
                 ina228_dev.null_accumulator = 0;
@@ -125,6 +151,9 @@ void calibration_sm_tick(bms_model_t *model) {
             break;
 
         case CALIBRATION_STATE_LONG_MEASURING:
+            if (!contactors_still(model, CONTACTORS_STATE_CALIBRATING_CLOSED, "Long")) {
+                break;
+            }
             if (ads1115_calibration_finished()) {
                 float n = (float)VOLTAGE_CALIBRATION_SAMPLES;
                 bool ok = true;
@@ -157,6 +186,9 @@ void calibration_sm_tick(bms_model_t *model) {
             break;
         
         case CALIBRATION_STATE_SHORT_STABILIZING_OPEN:
+            if (!contactors_still(model, CONTACTORS_STATE_OPEN, "Short")) {
+                break;
+            }
             // Wait for 2s and then start calibrating
             if (state_timeout((sm_t*)sm, 2000)) {
                 ads1115_start_calibration(SHORT_VOLTAGE_CALIBRATION_SAMPLES);
@@ -167,6 +199,9 @@ void calibration_sm_tick(bms_model_t *model) {
             break;
         
         case CALIBRATION_STATE_SHORT_MEASURING_OPEN:
+            if (!contactors_still(model, CONTACTORS_STATE_OPEN, "Short")) {
+                break;
+            }
             // Wait until calibration is finished
             if (ads1115_calibration_finished()) {
                 float n = (float)SHORT_VOLTAGE_CALIBRATION_SAMPLES;
@@ -194,6 +229,9 @@ void calibration_sm_tick(bms_model_t *model) {
             break;
 
         case CALIBRATION_STATE_SHORT_STABILIZING_NEG:
+            if (!contactors_still(model, CONTACTORS_STATE_CALIBRATING_ONLY_NEG, "Short")) {
+                break;
+            }
             // Wait for 2s and then start calibrating
             if (state_timeout((sm_t*)sm, 2000)) {
                 ads1115_start_calibration(SHORT_VOLTAGE_CALIBRATION_SAMPLES);
@@ -202,6 +240,9 @@ void calibration_sm_tick(bms_model_t *model) {
             break;
 
         case CALIBRATION_STATE_SHORT_MEASURING_NEG:
+            if (!contactors_still(model, CONTACTORS_STATE_CALIBRATING_ONLY_NEG, "Short")) {
+                break;
+            }
             // Wait until calibration is finished
             if (ads1115_calibration_finished()) {
                 float n = (float)SHORT_VOLTAGE_CALIBRATION_SAMPLES;

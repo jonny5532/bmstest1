@@ -79,7 +79,10 @@ void read_inputs(bms_model_t *model) {
     // Rev1 measures directly across the pos (Link Positive) contactor via
     // ADC B channel 6 (BatPos - LinkPos)
     model->high_voltages.pos_contactor_millis = ads1115_get_sample_millis(6);
-    model->high_voltages.pos_contactor = ads1115_float_sample(6, pos_contactor_mul) + (0.001f * model->pos_contactor_offset_mV);
+    // Its offset scales with the pack voltage (see pos_contactor_offset_V)
+    model->high_voltages.pos_contactor = ads1115_float_sample(6, pos_contactor_mul)
+        + pos_contactor_offset_V(model, model->high_voltages.battery,
+            millis_recent_enough(model->high_voltages.battery_millis, BATTERY_VOLTAGE_STALE_THRESHOLD_MS));
     model->high_voltages.pos_contactor_deviation = ads1115_float_deviation(6, pos_contactor_mul);
 
     // Link rail voltage (channel 7 measures LinkNeg - LinkPos, so negate)

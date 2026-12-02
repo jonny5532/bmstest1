@@ -107,8 +107,25 @@ static void test_hv_calibrated_register(void **state) {
     assert_int_equal(read_uint8_register(HMI_REG_HV_CALIBRATED), 1);
 
     // Any one channel missing (e.g. a short calibration only) is not calibrated
-    model.output_voltage_mul = 0.0f;
+    float *required[] = {
+        &model.battery_voltage_mul, &model.output_voltage_mul,
+        &model.neg_contactor_mul, &model.pos_contactor_mul,
+    };
+    for(size_t i = 0; i < sizeof(required) / sizeof(required[0]); i++) {
+        float saved = *required[i];
+        *required[i] = 0.0f;
+        assert_int_equal(read_uint8_register(HMI_REG_HV_CALIBRATED), 0);
+        *required[i] = saved;
+        assert_int_equal(read_uint8_register(HMI_REG_HV_CALIBRATED), 1);
+    }
+
+    // The link channel only exists on rev 1 boards
+    model.link_voltage_mul = 0.0f;
+#if IS_BMS_BOARD(REV1)
     assert_int_equal(read_uint8_register(HMI_REG_HV_CALIBRATED), 0);
+#else
+    assert_int_equal(read_uint8_register(HMI_REG_HV_CALIBRATED), 1);
+#endif
 }
 
 static uint32_t read_uint32_register(uint16_t reg_id) {

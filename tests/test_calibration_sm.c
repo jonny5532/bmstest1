@@ -49,9 +49,13 @@ int32_t ads1115_get_calibration(int channel) {
 }
 
 static int nvm_saves;
+static bool nvm_save_fails;
 
 bool nvm_save_persistent_slow(bms_model_t *model) {
     (void)model;
+    if (nvm_save_fails) {
+        return false;
+    }
     nvm_saves++;
     return true;
 }
@@ -76,6 +80,7 @@ void ekf_reset_bias(bms_model_t *model) {
 #define PRIOR_CURRENT_OFFSET 7
 #define PRIOR_POS_OFFSET_MV 43.0f
 #define PRIOR_LINK_MUL 0.0125f
+#define PRIOR_POS_OFFSET_PACK_V 340.0f
 
 static bms_model_t m;
 
@@ -91,12 +96,17 @@ static int setup(void **state) {
     m.current_offset = PRIOR_CURRENT_OFFSET;
     m.pos_contactor_offset_mV = PRIOR_POS_OFFSET_MV;
     m.link_voltage_mul = PRIOR_LINK_MUL;
+    m.pos_contactor_offset_pack_V = PRIOR_POS_OFFSET_PACK_V;
     m.calibration_sm.name = "calibration";
     nvm_saves = 0;
+    nvm_save_fails = false;
     adc_finished = false;
     memset(adc_calibration, 0, sizeof(adc_calibration));
     memset(&ina228_dev, 0, sizeof(ina228_dev));
     stored_millis64 = 1000;
+    stored_millis = 1000;
+    // The cell voltages the multipliers are calibrated against are fresh
+    m.cell_voltage_millis = 1000;
     return 0;
 }
 
@@ -140,6 +150,7 @@ static void assert_calibration_unchanged(void) {
     assert_int_equal(m.current_offset, PRIOR_CURRENT_OFFSET);
     assert_float_near(m.pos_contactor_offset_mV, PRIOR_POS_OFFSET_MV);
     assert_float_near(m.link_voltage_mul, PRIOR_LINK_MUL);
+    assert_float_near(m.pos_contactor_offset_pack_V, PRIOR_POS_OFFSET_PACK_V);
     assert_int_equal(nvm_saves, 0);
 }
 
@@ -196,6 +207,8 @@ static void test_long_success_saves_all(void **state) {
 #if IS_BMS_BOARD(REV1)
     assert_float_near(m.link_voltage_mul, NEW_MUL);
     assert_true(fabsf(m.pos_contactor_offset_mV - -(5 * NEW_MUL * 1000.0f)) < 1e-3f);
+    // Saved with the pack voltage it was taken at
+    assert_true(fabsf(m.pos_contactor_offset_pack_V - PACK_V) < 1e-3f);
 #endif
     assert_int_equal(nvm_saves, 1);
 }
@@ -415,6 +428,81 @@ static void test_long_without_current_samples_fails(void **state) {
     assert_calibration_unchanged();
 }
 
+// The contactors open by themselves if current flows. Readings after that
+// would be averaged into the calibration: the sequence stops instead.
+static void test_long_aborts_if_the_contactors_open_while_measuring(void **state) {
+    (void)state;
+    start_long();
+    m.contactor_sm.state = CONTACTORS_STATE_OPEN;
+    calibration_sm_tick(&m);
+    assert_int_equal(m.calibration_sm.state, CALIBRATION_STATE_IDLE);
+    // A measurement finishing afterwards changes nothing
+    finish_adc(VOLTAGE_CALIBRATION_SAMPLES);
+    calibration_sm_tick(&m);
+    assert_calibration_unchanged();
+}
+
+static void test_long_aborts_if_the_contactors_open_while_settling(void **state) {
+    (void)state;
+    m.calibration_req = CALIBRATION_REQUEST_START_OFFLINE_LONG;
+    calibration_sm_tick(&m);
+    m.contactor_sm.state = CONTACTORS_STATE_CALIBRATING_CLOSED;
+    calibration_sm_tick(&m);
+    assert_int_equal(m.calibration_sm.state, CALIBRATION_STATE_LONG_STABILIZING);
+    m.contactor_sm.state = CONTACTORS_STATE_OPEN;
+    calibration_sm_tick(&m);
+    assert_int_equal(m.calibration_sm.state, CALIBRATION_STATE_IDLE);
+    assert_calibration_unchanged();
+}
+
+static void test_short_aborts_if_the_contactors_leave_open(void **state) {
+    (void)state;
+    start_short();
+    m.contactor_sm.state = CONTACTORS_STATE_PRECHARGING;
+    calibration_sm_tick(&m);
+    assert_int_equal(m.calibration_sm.state, CALIBRATION_STATE_IDLE);
+    assert_calibration_unchanged();
+}
+
+static void test_short_neg_aborts_if_the_neg_contactor_opens(void **state) {
+    (void)state;
+    start_short();
+    complete_short_first_stage();
+    m.contactor_sm.state = CONTACTORS_STATE_CALIBRATING_ONLY_NEG;
+    calibration_sm_tick(&m);
+    advance_ms(2000);
+    calibration_sm_tick(&m);
+    assert_int_equal(m.calibration_sm.state, CALIBRATION_STATE_SHORT_MEASURING_NEG);
+    m.contactor_sm.state = CONTACTORS_STATE_OPEN;
+    calibration_sm_tick(&m);
+    assert_int_equal(m.calibration_sm.state, CALIBRATION_STATE_IDLE);
+    // The first stage is rolled back too
+    assert_calibration_unchanged();
+}
+
+// Values that couldn't be saved would be lost at the next restart: they are
+// not kept, so the board doesn't report itself calibrated meanwhile
+static void test_failed_save_keeps_the_old_values(void **state) {
+    (void)state;
+    nvm_save_fails = true;
+    start_long();
+    finish_adc(VOLTAGE_CALIBRATION_SAMPLES);
+    calibration_sm_tick(&m);
+    assert_int_equal(m.calibration_sm.state, CALIBRATION_STATE_IDLE);
+    assert_calibration_unchanged();
+}
+
+// The multipliers are calibrated against the cell sum: a stale one fails
+static void test_long_fails_without_recent_cell_voltages(void **state) {
+    (void)state;
+    start_long();
+    m.cell_voltage_millis = 0;
+    finish_adc(VOLTAGE_CALIBRATION_SAMPLES);
+    calibration_sm_tick(&m);
+    assert_int_equal(m.calibration_sm.state, CALIBRATION_STATE_IDLE);
+    assert_calibration_unchanged();
+}
+
 int main(void) {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test_setup(test_long_success_saves_all, setup),
@@ -434,6 +522,12 @@ int main(void) {
         cmocka_unit_test_setup(test_isolation_zero_saved, setup),
         cmocka_unit_test_setup(test_isolation_needs_open_contactors, setup),
         cmocka_unit_test_setup(test_isolation_absent_adc_keeps_zero, setup),
+        cmocka_unit_test_setup(test_long_aborts_if_the_contactors_open_while_measuring, setup),
+        cmocka_unit_test_setup(test_long_aborts_if_the_contactors_open_while_settling, setup),
+        cmocka_unit_test_setup(test_short_aborts_if_the_contactors_leave_open, setup),
+        cmocka_unit_test_setup(test_short_neg_aborts_if_the_neg_contactor_opens, setup),
+        cmocka_unit_test_setup(test_failed_save_keeps_the_old_values, setup),
+        cmocka_unit_test_setup(test_long_fails_without_recent_cell_voltages, setup),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }
